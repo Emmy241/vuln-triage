@@ -1,0 +1,42 @@
+{
+  "name": "vuln-triage",
+  "version": "0.1.0",
+  "description": "A vulnerability triage and remediation-workflow automation service. Ingests security findings, scores them with CVSS v3.1, deduplicates, prioritises by risk, and exposes both a CLI (usable as a CI gate) and an authenticated HTTP API.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "vuln-triage": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "dev": "tsx watch src/server.ts",
+    "cli": "tsx src/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "keywords": [
+    "security",
+    "vulnerability-management",
+    "cvss",
+    "triage",
+    "devsecops",
+    "appsec"
+  ],
+  "author": "Emmanuel Ajayi <ajayiemmy241@gmail.com>",
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.19.2",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^20.14.2",
+    "tsx": "^4.15.6",
+    "typescript": "^5.4.5",
+    "vitest": "^4.1.10"
+  }
+}

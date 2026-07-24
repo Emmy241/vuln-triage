@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.log
+.env
+audit.json
+coverage/
+reports/
+reports-test/

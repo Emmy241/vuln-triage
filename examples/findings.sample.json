@@ -1,0 +1,33 @@
+[
+  {
+    "id": "CVE-2021-44228",
+    "title": "Log4Shell — remote code execution via JNDI lookup",
+    "asset": "auth-service",
+    "source": "manual",
+    "cvssVector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"
+  },
+  {
+    "title": "Reflected XSS in search parameter",
+    "asset": "web-frontend",
+    "source": "burp",
+    "cvssVector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+  },
+  {
+    "title": "Reflected XSS in search parameter",
+    "asset": "web-frontend",
+    "source": "burp",
+    "cvssScore": 4.0
+  },
+  {
+    "title": "Verbose error message discloses stack trace",
+    "asset": "api-gateway",
+    "source": "manual",
+    "cvssVector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+  },
+  {
+    "title": "Outdated TLS cipher suite offered",
+    "asset": "edge-lb",
+    "source": "manual",
+    "cvssScore": 2.4
+  }
+]
