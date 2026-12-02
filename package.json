@@ -1,6 +1,6 @@
 {
   "name": "vuln-triage",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A vulnerability triage and remediation-workflow automation service. Ingests security findings, scores them with CVSS v3.1, deduplicates, prioritises by risk, and exposes both a CLI (usable as a CI gate) and an authenticated HTTP API.",
   "type": "module",
   "engines": {

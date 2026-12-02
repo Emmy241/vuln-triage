@@ -42,3 +42,26 @@ describe("parseArgs (fails closed)", () => {
     expect(parseArgs(["--help"]).help).toBe(true);
   });
 });
+
+describe("parseArgs — exploit intel", () => {
+  it("parses intel flags", () => {
+    const a = parseArgs([
+      "f.json", "--live-intel", "--intel-cache", ".cache", "--fail-on-kev",
+      "--fail-on-epss=0.5", "--epss-threshold", "0.2", "--require-intel",
+    ]);
+    expect(a).toMatchObject({
+      liveIntel: true, intelCache: ".cache", failOnKev: true,
+      failOnEpss: 0.5, epssThreshold: 0.2, requireIntel: true,
+    });
+  });
+
+  it("rejects EPSS thresholds outside 0-1 (e.g. a percentage)", () => {
+    expect(() => parseArgs(["f.json", "--live-intel", "--fail-on-epss", "50"])).toThrow(/0 to 1/);
+  });
+
+  it("refuses an intel gate with no intel source (it could never fail)", () => {
+    expect(() => parseArgs(["f.json", "--fail-on-kev"])).toThrow(/intel source/);
+    expect(() => parseArgs(["f.json", "--fail-on-epss", "0.5"])).toThrow(/intel source/);
+    expect(() => parseArgs(["f.json", "--fail-on-kev", "--kev", "k.json"])).not.toThrow();
+  });
+});

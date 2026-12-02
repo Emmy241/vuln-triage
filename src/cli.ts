@@ -13,7 +13,9 @@
  *                                       (.md → Markdown, otherwise JSON)
  *   --save                              auto-save JSON + Markdown into reports/
  *   --markdown                          print the Markdown report to stdout
- *   --help                              show usage
+ *   --live-intel / --kev / --epss / --intel-cache   CISA KEV + FIRST EPSS intel
+ *   --fail-on-kev / --fail-on-epss <0-1>            exploit-intel gates
+ *   --help                              show full usage
  *
  * Exit codes: 0 = pass, 1 = gate failed, 2 = usage or input error.
  *
@@ -24,8 +26,10 @@
 
 import { readFileSync } from "node:fs";
 import { ingest } from "./ingest.js";
-import { triage } from "./triage.js";
-import { enrichResult, renderJson, renderMarkdown } from "./report.js";
+import { triage, collectCves } from "./triage.js";
+import { enrichResult, renderJson, renderMarkdown, formatPct, describeIntel } from "./report.js";
+import { loadIntel, missingIntel, type ThreatIntel } from "./intel.js";
+import type { Finding } from "./types.js";
 import { saveReport, writeToPath } from "./persist.js";
 import type { Severity } from "./types.js";
 import { ArgError, USAGE, parseArgs, type Args } from "./args.js";
@@ -60,8 +64,11 @@ function printConsole(report: ReturnType<typeof enrichResult>): void {
   for (const f of report.findings) {
     const score = f.score.toFixed(1).padStart(4);
     const label = f.needsReview ? "REVW" : SEVERITY_LABEL[f.severity];
+    const intel = report.meta.intel
+      ? `${f.priority}  ${f.kev ? "KEV" : "   "}  ${(f.epss ? formatPct(f.epss.score) : "-").padStart(6)}  `
+      : "";
     console.log(
-      `[${label}] ${score}  ${f.asset}  —  ${f.title}  (SLA ${f.remediationSlaDays}d)`,
+      `[${label}] ${score}  ${intel}${f.asset}  —  ${f.title}  (SLA ${f.remediationSlaDays}d)`,
     );
   }
   const s = report.summary;
@@ -70,15 +77,51 @@ function printConsole(report: ReturnType<typeof enrichResult>): void {
     `Total: ${s.total}  |  crit ${s.bySeverity.critical}  high ${s.bySeverity.high}  ` +
       `med ${s.bySeverity.medium}  low ${s.bySeverity.low}  |  max score ${s.maxScore.toFixed(1)}`,
   );
+  if (report.meta.intel) {
+    console.log(
+      `Priority: P1 ${s.byPriority.P1}  P2 ${s.byPriority.P2}  P3 ${s.byPriority.P3}  P4 ${s.byPriority.P4}` +
+        `  |  KEV ${s.kev}  |  max EPSS ${formatPct(s.maxEpss)}`,
+    );
+    const line = describeIntel(report.meta.intel);
+    if (line) console.log(`Intel: ${line}`);
+  }
   if (s.needsReview > 0) {
     console.log(`Needs review: ${s.needsReview} finding(s) have an unscoreable CVSS vector`);
   }
   if (report.meta.gate !== "n/a") {
-    console.log(`Gate: ${report.meta.gate.toUpperCase()} (threshold ${report.meta.failOn?.toFixed(1)})`);
+    console.log(`Gate: ${report.meta.gate.toUpperCase()}`);
   }
 }
 
-function main(): void {
+async function getIntel(args: Args, findings: Finding[]): Promise<ThreatIntel | undefined> {
+  const wanted = args.liveIntel || !!args.kevFile || !!args.epssFile || !!args.intelCache;
+  if (!wanted) return undefined;
+
+  const intel = await loadIntel({
+    ...(args.kevFile ? { kevFile: args.kevFile } : {}),
+    ...(args.epssFile ? { epssFile: args.epssFile } : {}),
+    ...(args.intelCache ? { cacheDir: args.intelCache } : {}),
+    live: args.liveIntel,
+    cves: collectCves(findings),
+  });
+  for (const w of intel.meta.warnings) console.error(`intel: ${w}`);
+
+  // Fail closed: a KEV/EPSS gate that can't see its feed must not pass, and
+  // --require-intel demands every feed that has a configured source.
+  const kevConfigured = args.liveIntel || !!args.intelCache || !!args.kevFile;
+  const epssConfigured = args.liveIntel || !!args.intelCache || !!args.epssFile;
+  const missing = missingIntel(intel, {
+    kev: args.failOnKev || (args.requireIntel && kevConfigured),
+    epss: args.failOnEpss !== null || (args.requireIntel && epssConfigured),
+  });
+  if (missing.length > 0) {
+    console.error(`Error: required exploit intel unavailable: ${missing.join(", ")}`);
+    process.exit(2);
+  }
+  return intel;
+}
+
+async function main(): Promise<void> {
   const args = getArgs();
   if (args.help) {
     console.log(USAGE);
@@ -93,9 +136,30 @@ function main(): void {
     process.exit(2);
   }
 
+  let findings: Finding[];
+  try {
+    findings = ingest(raw, args.format);
+  } catch (err) {
+    console.error(`Invalid input: ${(err as Error).message}`);
+    process.exit(2);
+  }
+
+  const intel = await getIntel(args, findings);
+
   let report: ReturnType<typeof enrichResult>;
   try {
-    report = enrichResult(triage(ingest(raw, args.format)), { failOn: args.failOn });
+    report = enrichResult(
+      triage(findings, {
+        ...(intel ? { intel } : {}),
+        ...(args.epssThreshold !== null ? { epssThreshold: args.epssThreshold } : {}),
+      }),
+      {
+        failOn: args.failOn,
+        failOnKev: args.failOnKev,
+        failOnEpss: args.failOnEpss,
+        ...(intel ? { intel: intel.meta } : {}),
+      },
+    );
   } catch (err) {
     console.error(`Invalid input: ${(err as Error).message}`);
     process.exit(2);
@@ -130,4 +194,7 @@ function main(): void {
   }
 }
 
-main();
+main().catch((err) => {
+  console.error(`Unexpected error: ${(err as Error).message}`);
+  process.exit(2);
+});

@@ -18,7 +18,8 @@ import { ingest } from "./ingest.js";
 import { triage } from "./triage.js";
 import { enrichResult, renderJson, renderMarkdown } from "./report.js";
 import { saveReport } from "./persist.js";
-import { isInputFormat, parseThreshold } from "./args.js";
+import { isInputFormat, parseThreshold, parseProbability } from "./args.js";
+import type { ThreatIntel } from "./intel.js";
 
 /** A client error whose message is safe to return in the response body. */
 class BadRequest extends Error {}
@@ -65,6 +66,12 @@ export interface ApiOptions {
    * any client holding the key could otherwise fill the disk.
    */
   allowSave?: boolean;
+  /**
+   * Exploit intel (CISA KEV + FIRST EPSS) loaded at startup from local files.
+   * The API never fetches feeds per request: that would add latency and make
+   * every request depend on third-party availability.
+   */
+  intel?: ThreatIntel;
 }
 
 export function createApp(options: ApiOptions) {
@@ -77,12 +84,18 @@ export function createApp(options: ApiOptions) {
     res.json({ status: "ok" });
   });
 
+  const hasKev = (options.intel?.meta.kev.source ?? "none") !== "none";
+  const hasEpss = (options.intel?.meta.epss.source ?? "none") !== "none";
+
   // Main endpoint: everything past here requires the API key.
   //
   // Query params:
   //   ?format=markdown   return a Markdown report instead of JSON
   //   ?failOn=<score>    include a CI-gate verdict in the report meta
   //   ?save=true         also persist the report under reports/, return the path
+  //   ?failOnKev=true    gate on any CISA KEV-listed finding (needs KEV intel)
+  //   ?failOnEpss=<0-1>  gate on any finding with EPSS >= value (needs EPSS intel)
+  //   ?epssThreshold=<0-1>  EPSS at/above which a finding is P2 (default 0.1)
   app.post("/triage", requireApiKey(options.apiKey), (req: Request, res: Response) => {
     try {
       const inputFormat = queryParam(req, "inputFormat") ?? "auto";
@@ -106,6 +119,36 @@ export function createApp(options: ApiOptions) {
         }
       }
 
+      const failOnKevRaw = queryParam(req, "failOnKev");
+      if (failOnKevRaw !== undefined && failOnKevRaw !== "true" && failOnKevRaw !== "false") {
+        throw new BadRequest(`failOnKev must be "true" or "false"`);
+      }
+      const failOnKev = failOnKevRaw === "true";
+      const probabilityParam = (name: string): number | null => {
+        const raw = queryParam(req, name);
+        if (raw === undefined) return null;
+        try {
+          return parseProbability(raw, name);
+        } catch (err) {
+          throw new BadRequest((err as Error).message);
+        }
+      };
+      const failOnEpss = probabilityParam("failOnEpss");
+      const epssThreshold = probabilityParam("epssThreshold");
+
+      // Fail closed: an exploit-intel gate the server can't evaluate is an error, not a pass.
+      if ((failOnKev && !hasKev) || (failOnEpss !== null && !hasEpss)) {
+        res.status(503).json({
+          error: `exploit intel not configured on this server (${[
+            failOnKev && !hasKev ? "KEV" : "",
+            failOnEpss !== null && !hasEpss ? "EPSS" : "",
+          ]
+            .filter(Boolean)
+            .join(", ")})`,
+        });
+        return;
+      }
+
       const saveRaw = queryParam(req, "save");
       if (saveRaw !== undefined && saveRaw !== "true" && saveRaw !== "false") {
         throw new BadRequest(`save must be "true" or "false"`);
@@ -123,7 +166,18 @@ export function createApp(options: ApiOptions) {
         // Validation messages describe the client's own input; safe to return.
         throw new BadRequest((err as Error).message);
       }
-      const report = enrichResult(triage(findings), { failOn });
+      const report = enrichResult(
+        triage(findings, {
+          ...(options.intel ? { intel: options.intel } : {}),
+          ...(epssThreshold !== null ? { epssThreshold } : {}),
+        }),
+        {
+          failOn,
+          failOnKev,
+          failOnEpss,
+          ...(options.intel ? { intel: options.intel.meta } : {}),
+        },
+      );
 
       if (wantSave) {
         report.meta.savedTo = saveReport(

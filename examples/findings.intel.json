@@ -1,0 +1,29 @@
+[
+  {
+    "id": "CVE-2024-99002",
+    "title": "Heap overflow in image parser (no known exploitation)",
+    "asset": "media-service",
+    "source": "scanner",
+    "cvssVector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+  },
+  {
+    "id": "CVE-2023-4966",
+    "title": "Session token leak in edge gateway",
+    "asset": "edge-gateway",
+    "source": "scanner",
+    "cvssScore": 7.5
+  },
+  {
+    "title": "SSRF in webhook handler",
+    "asset": "notifications",
+    "source": "burp",
+    "cves": ["CVE-2024-99001"],
+    "cvssVector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:N"
+  },
+  {
+    "title": "Verbose error message discloses stack trace",
+    "asset": "api-gateway",
+    "source": "manual",
+    "cvssVector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+  }
+]

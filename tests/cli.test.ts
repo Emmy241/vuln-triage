@@ -42,3 +42,28 @@ describe("CLI exit codes", { timeout: 30_000 }, () => {
     expect(r.out).toContain("[CRIT]");
   });
 });
+
+describe("CLI exploit intel", { timeout: 30_000 }, () => {
+  const files = ["--kev", "examples/intel/kev.sample.json", "--epss", "examples/intel/epss.sample.csv"];
+
+  it("fails the KEV gate when a finding is known exploited", () => {
+    const r = cli(["examples/findings.intel.json", ...files, "--fail-on-kev"]);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/P1\s+KEV/);
+    expect(r.err).toContain("known exploited");
+  });
+
+  it("re-ranks: the KEV finding outranks the unexploited 9.8", () => {
+    const r = cli(["examples/findings.intel.json", ...files]);
+    expect(r.code).toBe(0);
+    const lines = r.out.split("\n").filter((l) => l.startsWith("["));
+    expect(lines[0]).toContain("edge-gateway");
+    expect(lines.at(-2)).toContain("media-service");
+  });
+
+  it("exits 2 when a gated feed can't be loaded (fail closed)", () => {
+    const r = cli(["examples/findings.intel.json", "--kev", "does-not-exist.json", "--fail-on-kev"]);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("required exploit intel unavailable: KEV");
+  });
+});

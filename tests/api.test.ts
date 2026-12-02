@@ -73,3 +73,41 @@ describe("API", () => {
     expect(await res.json()).toEqual({ error: "not found" });
   });
 });
+
+describe("API exploit intel", () => {
+  it("returns 503 for an intel gate the server can't evaluate", async () => {
+    const res = await post("/triage?failOnKev=true", sample);
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toMatch(/KEV/);
+  });
+
+  it("validates intel params", async () => {
+    expect((await post("/triage?failOnEpss=50", sample)).status).toBe(400);
+    expect((await post("/triage?failOnKev=yes", sample)).status).toBe(400);
+  });
+
+  it("uses intel loaded at startup", async () => {
+    const { loadIntel } = await import("../src/intel.js");
+    const intel = await loadIntel({
+      kevFile: "examples/intel/kev.sample.json",
+      epssFile: "examples/intel/epss.sample.csv",
+      cves: [],
+    });
+    const srv = createApp({ apiKey: KEY, intel }).listen(0);
+    await new Promise((r) => srv.once("listening", r));
+    const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    try {
+      const res = await fetch(`${url}/triage?failOnKev=true`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+        body: readFileSync("examples/findings.intel.json", "utf8"),
+      });
+      const body = await res.json();
+      expect(body.meta.gate).toBe("fail");
+      expect(body.findings[0].priority).toBe("P1");
+      expect(body.meta.intel.kev.source).toBe("file");
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+});

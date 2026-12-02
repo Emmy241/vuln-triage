@@ -43,6 +43,35 @@ jobs:
           npm audit --json > audit.json || true
           npx tsx src/cli.ts audit.json --format npm-audit --fail-on 7.0
 
+  exploit-intel:
+    name: Exploit intel (live KEV + EPSS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - run: npm ci
+      # Restore the last intel snapshot so a CISA/FIRST outage falls back to
+      # cached data instead of failing the build. A fresh snapshot is saved
+      # after every run.
+      - uses: actions/cache@v4
+        with:
+          path: .intel-cache
+          key: intel-${{ github.run_id }}
+          restore-keys: intel-
+      # End-to-end check against the real feeds: Log4Shell must come back as
+      # known exploited (KEV), P1, with a high EPSS score.
+      - name: Triage with live intel and verify enrichment
+        run: |
+          npx tsx src/cli.ts examples/findings.sample.json \
+            --live-intel --intel-cache .intel-cache --require-intel --out intel-report.json
+          jq -e '.findings[] | select(.id == "CVE-2021-44228")
+                 | .kev.cve == "CVE-2021-44228" and .priority == "P1" and .epss.score > 0.5' \
+            intel-report.json
+          jq '.meta.intel' intel-report.json
+
   secret-scan:
     name: Secret scan
     runs-on: ubuntu-latest
