@@ -6,9 +6,9 @@
  */
 
 import type { TriageResult, TriagedFinding, Severity, TriageSummary } from "./types.js";
+import { VERSION } from "./version.js";
 
 const TOOL = "vuln-triage";
-const VERSION = "0.1.0";
 
 export interface ReportMeta {
   tool: string;
@@ -19,6 +19,8 @@ export interface ReportMeta {
   failOn: number | null;
   /** Gate verdict: does the batch cross the threshold? */
   gate: "pass" | "fail" | "n/a";
+  /** Why the gate failed (empty when it passed or was not run). */
+  gateReasons: string[];
   /** Path the report was written to, if it was saved. */
   savedTo?: string;
 }
@@ -40,8 +42,26 @@ export function enrichResult(
   opts: { failOn?: number | null } = {},
 ): TriageReport {
   const failOn = opts.failOn ?? null;
+  if (failOn !== null && !(Number.isFinite(failOn) && failOn >= 0 && failOn <= 10)) {
+    // Never let a bad threshold silently disable the gate.
+    throw new Error(`Invalid fail-on threshold: ${failOn} (expected a number from 0 to 10)`);
+  }
+
+  const gateReasons: string[] = [];
+  if (failOn !== null) {
+    if (result.summary.maxScore >= failOn) {
+      gateReasons.push(
+        `max score ${result.summary.maxScore.toFixed(1)} >= threshold ${failOn.toFixed(1)}`,
+      );
+    }
+    if (result.summary.needsReview > 0) {
+      gateReasons.push(
+        `${result.summary.needsReview} finding(s) have an unscoreable CVSS vector and need review`,
+      );
+    }
+  }
   const gate: ReportMeta["gate"] =
-    failOn === null ? "n/a" : result.summary.maxScore >= failOn ? "fail" : "pass";
+    failOn === null ? "n/a" : gateReasons.length > 0 ? "fail" : "pass";
 
   const total = result.summary.total || 1; // avoid divide-by-zero
   const bands: Severity[] = ["critical", "high", "medium", "low", "none"];
@@ -56,6 +76,7 @@ export function enrichResult(
       generatedAt: new Date().toISOString(),
       failOn,
       gate,
+      gateReasons,
     },
     summary: { ...result.summary, bySeverityPercent },
     findings: result.findings,
@@ -87,6 +108,10 @@ export function renderMarkdown(report: TriageReport): string {
   if (meta.failOn !== null) {
     const verdict = meta.gate === "fail" ? "❌ FAIL" : "✅ PASS";
     lines.push(`- **CI gate:** ${verdict} (threshold ${meta.failOn.toFixed(1)}, max score ${summary.maxScore.toFixed(1)})`);
+    for (const reason of meta.gateReasons) lines.push(`  - ${reason}`);
+  }
+  if (summary.needsReview > 0) {
+    lines.push(`- **⚠️ Needs review:** ${summary.needsReview} finding(s) could not be scored`);
   }
   lines.push("");
 
@@ -111,8 +136,9 @@ export function renderMarkdown(report: TriageReport): string {
     lines.push(`| ---: | --- | ---: | --- | --- | --- | ---: |`);
     findings.forEach((f, i) => {
       const title = f.title.replace(/\|/g, "\\|"); // escape pipes for the table
+      const badge = f.needsReview ? "⚠️ REVIEW" : BADGE[f.severity];
       lines.push(
-        `| ${i + 1} | ${BADGE[f.severity]} | ${f.score.toFixed(1)} | \`${f.asset}\` | ${title} | ${f.source} | ${f.remediationSlaDays}d |`,
+        `| ${i + 1} | ${badge} | ${f.score.toFixed(1)} | \`${f.asset}\` | ${title} | ${f.source} | ${f.remediationSlaDays}d |`,
       );
     });
   }

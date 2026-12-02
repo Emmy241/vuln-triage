@@ -24,7 +24,7 @@ Security teams drown in findings. The same issues arrive from every scan, severi
 - **Ingest adapters** for our own generic JSON and for `npm audit --json`. Adding a new source (HackerOne export, Trivy, Burp) is one function.
 - **Deterministic fingerprinting + deduplication** — repeated scans collapse to one entry, keeping the highest score.
 - **Severity banding and remediation SLAs** in a single, tunable policy module.
-- **CLI CI gate** — `--fail-on <score>` sets a non-zero exit above a threshold.
+- **CLI CI gate that fails closed** — `--fail-on <score>` sets a non-zero exit above a threshold. A typo'd flag, a non-numeric threshold, or a finding whose CVSS vector can't be scored is an error or a failed gate — never a silent pass.
 - **Authenticated API** — Bearer API key, read from the environment, compared in constant time; the server *fails closed* if no key is configured.
 - **A CI pipeline that dogfoods the tool**: `npm audit` output is piped through `vuln-triage` itself to gate the build, alongside secret scanning (gitleaks) and SAST (CodeQL).
 
@@ -62,7 +62,7 @@ Each module has one job:
 
 ```bash
 npm install
-npm test            # 22 tests: CVSS conformance, triage, ingest
+npm test            # 63 tests: CVSS conformance, triage, ingest, CLI exit codes, API
 npm run build       # compile to dist/
 ```
 
@@ -85,9 +85,24 @@ npx tsx src/cli.ts examples/findings.sample.json --out report.md
 npx tsx src/cli.ts examples/findings.sample.json --markdown
 ```
 
-CLI options: `--format`, `--fail-on <score>`, `--out <file>` (`.md` → Markdown,
+CLI options: `--format`, `--fail-on <0-10>`, `--out <file>` (`.md` → Markdown,
 otherwise JSON), `--save` (auto-save both formats to `reports/`), `--markdown`
-(print Markdown to stdout).
+(print Markdown to stdout), `--help`. Both `--flag value` and `--flag=value` work.
+
+Exit codes: **0** pass · **1** gate failed · **2** usage or input error. Unknown
+flags and invalid thresholds exit 2, so a typo can never quietly disable the gate.
+
+The gate fails when either:
+
+- the highest score is at or above `--fail-on`, or
+- any finding has a CVSS vector that can't be scored and no numeric fallback.
+  These are flagged `REVW` / `⚠️ REVIEW`, sorted to the top, and counted in
+  `summary.needsReview` — unknown risk is not treated as zero risk.
+
+For `npm audit` input, each package is scored by its **worst** advisory, and an
+advisory reported with `cvss.score: 0` (npm's "no CVSS data") falls back to its
+severity word rather than counting as harmless. A package is never scored below
+npm's own package-level severity.
 
 Example output:
 
@@ -120,7 +135,12 @@ curl -s -X POST localhost:3000/triage \
 
 - `?format=markdown` — return a Markdown report instead of JSON
 - `?failOn=<score>` — include a CI-gate verdict (`pass`/`fail`) in the report meta
-- `?save=true` — also persist the report under `reports/`, returning the path in `meta.savedTo`
+- `?save=true` — also persist the report under `reports/`, returning the path in `meta.savedTo`.
+  Disabled unless the server runs with `VULN_TRIAGE_ALLOW_SAVE=true` (otherwise `403`), so API clients can't fill the server's disk.
+- `?inputFormat=auto|generic|npm-audit`
+
+Invalid query values (e.g. `failOn=abc`) return `400`, not a passing report. Errors are always JSON — no stack traces.
+The server listens on `PORT` (default `3000`).
 
 ```bash
 # Markdown report, gated at 7.0, saved to disk
@@ -130,7 +150,7 @@ curl -s -X POST "localhost:3000/triage?format=markdown&failOn=7&save=true" \
   -d @examples/findings.sample.json
 ```
 
-Every response is now an **enriched report**: a `meta` block (tool, version, timestamp, gate verdict), a `summary` with per-severity counts and percentages, and the ranked `findings`.
+Every response is an **enriched report**: a `meta` block (tool, version, timestamp, gate verdict and `gateReasons`), a `summary` with per-severity counts and percentages, and the ranked `findings`.
 
 ### Docker
 
@@ -148,7 +168,9 @@ A tool that handles security data should model its own. Concretely:
 - **Input is validated at the boundary** (zod) before anything touches the pipeline.
 - **Auth fails closed** — the server refuses to start without a sufficiently long API key rather than defaulting to open.
 - **The API key is compared in constant time** (`crypto.timingSafeEqual`) to avoid a timing side-channel, and is only ever read from the environment.
-- **One malformed record cannot break a batch** — a bad CVSS vector falls back rather than throwing.
+- **The gate fails closed** — bad thresholds, unknown flags, and unscoreable findings fail the build instead of passing it.
+- **One malformed record cannot break a batch** — a bad CVSS vector falls back to a numeric score if present, otherwise the finding is flagged for review (and fails the gate) rather than throwing.
+- **Errors never leak internals** — every API error is a JSON body; malformed JSON returns `400` without a stack trace.
 - **The container runs as non-root** and is built in two stages to keep the runtime image minimal.
 
 ## Roadmap (good next steps)

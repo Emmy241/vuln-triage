@@ -32,6 +32,20 @@ export function resolveScore(finding: Finding): number {
   return 0;
 }
 
+/**
+ * If the finding carries a CVSS vector that cannot be scored, return why.
+ * Used to flag findings for review instead of quietly scoring them as 0.
+ */
+export function scoringError(finding: Finding): string | undefined {
+  if (!finding.cvssVector) return undefined;
+  try {
+    scoreFromVector(finding.cvssVector);
+    return undefined;
+  } catch (err) {
+    return (err as Error).message;
+  }
+}
+
 /** Deterministic fingerprint from the identity of the issue (asset + title). */
 export function fingerprint(finding: Finding): string {
   const basis = `${finding.asset.toLowerCase().trim()}::${finding.title.toLowerCase().trim()}`;
@@ -42,12 +56,16 @@ export function fingerprint(finding: Finding): string {
 export function enrich(finding: Finding): TriagedFinding {
   const score = resolveScore(finding);
   const severity = bandFor(score);
+  const error = scoringError(finding);
   return {
     ...finding,
     score,
     severity,
     remediationSlaDays: slaFor(severity),
     fingerprint: fingerprint(finding),
+    ...(error ? { scoringError: error } : {}),
+    // Fail closed: a broken vector with no numeric fallback is unknown risk, not zero risk.
+    needsReview: error !== undefined && typeof finding.cvssScore !== "number",
   };
 }
 
@@ -60,16 +78,26 @@ export function deduplicate(findings: TriagedFinding[]): TriagedFinding[] {
   const byFingerprint = new Map<string, TriagedFinding>();
   for (const f of findings) {
     const existing = byFingerprint.get(f.fingerprint);
-    if (!existing || f.score > existing.score) {
+    // Keep the worst instance; an unreviewable record must not be dropped in
+    // favour of a duplicate that merely happens to have a score.
+    if (
+      !existing ||
+      f.score > existing.score ||
+      (f.needsReview && !existing.needsReview && f.score === existing.score)
+    ) {
       byFingerprint.set(f.fingerprint, f);
     }
   }
   return [...byFingerprint.values()];
 }
 
-/** Sort by severity rank, then by numeric score, highest risk first. */
+/**
+ * Sort highest risk first: findings needing review (unknown risk) lead, then
+ * by severity rank, then by numeric score.
+ */
 export function prioritise(findings: TriagedFinding[]): TriagedFinding[] {
   return [...findings].sort((a, b) => {
+    if (a.needsReview !== b.needsReview) return a.needsReview ? -1 : 1;
     const rank = SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity];
     return rank !== 0 ? rank : b.score - a.score;
   });
@@ -89,13 +117,15 @@ export function triage(findings: Finding[]): TriageResult {
     none: 0,
   };
   let maxScore = 0;
+  let needsReview = 0;
   for (const f of ordered) {
     bySeverity[f.severity] += 1;
     if (f.score > maxScore) maxScore = f.score;
+    if (f.needsReview) needsReview += 1;
   }
 
   return {
     findings: ordered,
-    summary: { total: ordered.length, bySeverity, maxScore },
+    summary: { total: ordered.length, bySeverity, maxScore, needsReview },
   };
 }
