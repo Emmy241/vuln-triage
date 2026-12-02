@@ -146,7 +146,7 @@ describe("loadIntel", () => {
     });
     expect(intel.meta.kev.source).toBe("live");
     expect(intel.meta.epss.source).toBe("live");
-    expect(calls.find((u) => u.includes("api.first.org"))).toContain("cve=CVE-2021-44228&");
+    expect(calls.find((u) => new URL(u).host === "api.first.org")).toContain("cve=CVE-2021-44228&");
     expect(existsSync(join(dir, "kev.json"))).toBe(true);
     expect(readFileSync(join(dir, "epss.csv"), "utf8")).toContain("CVE-2021-44228,0.94,0.99");
   });
