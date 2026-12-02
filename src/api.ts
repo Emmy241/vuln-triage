@@ -18,6 +18,18 @@ import { ingest } from "./ingest.js";
 import { triage } from "./triage.js";
 import { enrichResult, renderJson, renderMarkdown } from "./report.js";
 import { saveReport } from "./persist.js";
+import { isInputFormat, parseThreshold } from "./args.js";
+
+/** A client error whose message is safe to return in the response body. */
+class BadRequest extends Error {}
+
+/** Read a single string query param, rejecting repeated params (?a=1&a=2). */
+function queryParam(req: Request, name: string): string | undefined {
+  const v = req.query[name];
+  if (v === undefined) return undefined;
+  if (typeof v !== "string") throw new BadRequest(`Query param "${name}" must be given once`);
+  return v;
+}
 
 /** Constant-time string comparison that tolerates length differences safely. */
 function safeEqual(a: string, b: string): boolean {
@@ -48,10 +60,16 @@ export interface ApiOptions {
   apiKey: string;
   /** Reject request bodies larger than this (basic DoS hygiene). */
   maxBodyBytes?: number;
+  /**
+   * Allow `?save=true` to write reports to the server's disk. Off by default:
+   * any client holding the key could otherwise fill the disk.
+   */
+  allowSave?: boolean;
 }
 
 export function createApp(options: ApiOptions) {
   const app = express();
+  app.disable("x-powered-by");
   app.use(express.json({ limit: options.maxBodyBytes ?? 1_000_000 }));
 
   // Liveness probe — intentionally unauthenticated so orchestrators can poll it.
@@ -67,12 +85,44 @@ export function createApp(options: ApiOptions) {
   //   ?save=true         also persist the report under reports/, return the path
   app.post("/triage", requireApiKey(options.apiKey), (req: Request, res: Response) => {
     try {
-      const inputFormat = (req.query.inputFormat as string) ?? "auto";
-      const wantMarkdown = req.query.format === "markdown";
-      const failOn = req.query.failOn !== undefined ? Number(req.query.failOn) : null;
-      const wantSave = req.query.save === "true";
+      const inputFormat = queryParam(req, "inputFormat") ?? "auto";
+      if (!isInputFormat(inputFormat)) {
+        throw new BadRequest(`inputFormat must be one of auto, generic, npm-audit`);
+      }
+      const format = queryParam(req, "format") ?? "json";
+      if (format !== "json" && format !== "markdown") {
+        throw new BadRequest(`format must be "json" or "markdown"`);
+      }
+      const wantMarkdown = format === "markdown";
 
-      const findings = ingest(req.body, inputFormat as "auto" | "generic" | "npm-audit");
+      // A bad threshold is rejected, never treated as "no gate".
+      const failOnRaw = queryParam(req, "failOn");
+      let failOn: number | null = null;
+      if (failOnRaw !== undefined) {
+        try {
+          failOn = parseThreshold(failOnRaw, "failOn");
+        } catch (err) {
+          throw new BadRequest((err as Error).message);
+        }
+      }
+
+      const saveRaw = queryParam(req, "save");
+      if (saveRaw !== undefined && saveRaw !== "true" && saveRaw !== "false") {
+        throw new BadRequest(`save must be "true" or "false"`);
+      }
+      const wantSave = saveRaw === "true";
+      if (wantSave && !options.allowSave) {
+        res.status(403).json({ error: "saving reports is disabled on this server" });
+        return;
+      }
+
+      let findings;
+      try {
+        findings = ingest(req.body, inputFormat);
+      } catch (err) {
+        // Validation messages describe the client's own input; safe to return.
+        throw new BadRequest((err as Error).message);
+      }
       const report = enrichResult(triage(findings), { failOn });
 
       if (wantSave) {
@@ -88,9 +138,34 @@ export function createApp(options: ApiOptions) {
         res.json(report);
       }
     } catch (err) {
-      // Validation and parse errors are client errors, not 500s.
-      res.status(400).json({ error: (err as Error).message });
+      if (err instanceof BadRequest) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      console.error(err);
+      res.status(500).json({ error: "internal error" });
     }
+  });
+
+  app.use((_req: Request, res: Response) => {
+    res.status(404).json({ error: "not found" });
+  });
+
+  // Final error handler: malformed JSON, oversized bodies, anything unexpected.
+  // Always JSON, never Express's default HTML page with a stack trace.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
+    if (err.type === "entity.parse.failed") {
+      res.status(400).json({ error: "request body is not valid JSON" });
+      return;
+    }
+    if (err.type === "entity.too.large") {
+      res.status(413).json({ error: "request body too large" });
+      return;
+    }
+    const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
+    if (status === 500) console.error(err);
+    res.status(status).json({ error: status === 500 ? "internal error" : "bad request" });
   });
 
   return app;

@@ -78,3 +78,24 @@ describe("timestampSlug", () => {
     expect(timestampSlug(new Date("2026-07-24T21:30:00.123Z"))).not.toContain(":");
   });
 });
+
+describe("gate verdicts (fail closed)", () => {
+  it("fails the gate when a finding needs review, even below threshold", () => {
+    const report = enrichResult(
+      triage([{ title: "x", asset: "y", source: "manual", cvssVector: "garbage" }]),
+      { failOn: 7.0 },
+    );
+    expect(report.meta.gate).toBe("fail");
+    expect(report.meta.gateReasons.join(" ")).toMatch(/need review/);
+  });
+
+  it("refuses an invalid threshold instead of passing", () => {
+    expect(() => enrichResult(triage(sample), { failOn: Number.NaN })).toThrow(/threshold/);
+    expect(() => enrichResult(triage(sample), { failOn: 42 })).toThrow(/threshold/);
+  });
+
+  it("reports the package.json version", () => {
+    const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+    expect(enrichResult(triage(sample)).meta.version).toBe(pkg.version);
+  });
+});

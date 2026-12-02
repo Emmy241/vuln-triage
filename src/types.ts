@@ -49,6 +49,14 @@ export interface TriagedFinding extends Finding {
   remediationSlaDays: number;
   /** Deterministic hash of (asset + title) used to collapse duplicates. */
   fingerprint: string;
+  /** Why the supplied CVSS vector could not be scored, if it could not. */
+  scoringError?: string;
+  /**
+   * True when the finding claimed a CVSS vector that could not be scored and
+   * no numeric fallback was given. Such findings are NOT silently treated as
+   * harmless: they fail the CI gate until a human fixes or reviews them.
+   */
+  needsReview: boolean;
 }
 
 /** Summary counts returned alongside a triaged batch. */
@@ -57,6 +65,8 @@ export interface TriageSummary {
   bySeverity: Record<Severity, number>;
   /** Highest score present in the batch (useful as a CI gate threshold). */
   maxScore: number;
+  /** Findings whose score could not be determined and need human review. */
+  needsReview: number;
 }
 
 export interface TriageResult {

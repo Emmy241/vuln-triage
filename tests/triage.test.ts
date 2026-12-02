@@ -73,3 +73,39 @@ describe("triage pipeline", () => {
     expect(summary.bySeverity.low).toBe(1);
   });
 });
+
+describe("unscoreable vectors (fail closed)", () => {
+  const broken: Finding = {
+    title: "RCE",
+    asset: "svc",
+    source: "manual",
+    cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H", // missing A
+  };
+
+  it("flags a broken vector with no fallback score for review", () => {
+    const f = enrich(broken);
+    expect(f.needsReview).toBe(true);
+    expect(f.scoringError).toMatch(/missing required metric "A"/);
+  });
+
+  it("does not flag review when a numeric fallback exists, but records the error", () => {
+    const f = enrich({ ...broken, cvssScore: 8.0 });
+    expect(f.needsReview).toBe(false);
+    expect(f.score).toBe(8.0);
+    expect(f.scoringError).toBeDefined();
+  });
+
+  it("sorts needs-review findings first and counts them", () => {
+    const { findings, summary } = triage([
+      { title: "known", asset: "a", source: "manual", cvssScore: 9.9 },
+      broken,
+    ]);
+    expect(findings[0]!.title).toBe("RCE");
+    expect(summary.needsReview).toBe(1);
+  });
+
+  it("flags invalid metric values too", () => {
+    const f = enrich({ ...broken, cvssVector: "CVSS:3.1/AV:X/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" });
+    expect(f.needsReview).toBe(true);
+  });
+});

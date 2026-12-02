@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * Command-line interface — and a CI gate.
  *
@@ -6,11 +7,15 @@
  *
  * Options:
  *   --format <auto|generic|npm-audit>   input format (default: auto)
- *   --fail-on <score>                   exit non-zero if any finding >= score
+ *   --fail-on <0-10>                    exit non-zero if any finding >= score,
+ *                                       or if any finding could not be scored
  *   --out <file>                        write the report to this path
  *                                       (.md → Markdown, otherwise JSON)
  *   --save                              auto-save JSON + Markdown into reports/
  *   --markdown                          print the Markdown report to stdout
+ *   --help                              show usage
+ *
+ * Exit codes: 0 = pass, 1 = gate failed, 2 = usage or input error.
  *
  * Examples:
  *   vuln-triage examples/findings.sample.json --fail-on 9.0 --save
@@ -23,42 +28,18 @@ import { triage } from "./triage.js";
 import { enrichResult, renderJson, renderMarkdown } from "./report.js";
 import { saveReport, writeToPath } from "./persist.js";
 import type { Severity } from "./types.js";
+import { ArgError, USAGE, parseArgs, type Args } from "./args.js";
 
-interface Args {
-  file: string;
-  format: "auto" | "generic" | "npm-audit";
-  failOn: number | null;
-  out: string | null;
-  save: boolean;
-  markdown: boolean;
-}
-
-function parseArgs(argv: string[]): Args {
-  const args: Args = {
-    file: "",
-    format: "auto",
-    failOn: null,
-    out: null,
-    save: false,
-    markdown: false,
-  };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === "--format") args.format = argv[++i] as Args["format"];
-    else if (a === "--fail-on") args.failOn = Number(argv[++i]);
-    else if (a === "--out") args.out = argv[++i] ?? null;
-    else if (a === "--save") args.save = true;
-    else if (a === "--markdown") args.markdown = true;
-    else if (a && !a.startsWith("--")) args.file = a;
+function getArgs(): Args {
+  try {
+    return parseArgs(process.argv.slice(2));
+  } catch (err) {
+    if (err instanceof ArgError) {
+      console.error(`Error: ${err.message}\n${USAGE}`);
+      process.exit(2);
+    }
+    throw err;
   }
-  if (!args.file) {
-    console.error(
-      "Usage: vuln-triage <findings.json|-> [--format auto|generic|npm-audit] " +
-        "[--fail-on <score>] [--out <file>] [--save] [--markdown]",
-    );
-    process.exit(2);
-  }
-  return args;
 }
 
 function readInput(file: string): string {
@@ -78,8 +59,9 @@ function printConsole(report: ReturnType<typeof enrichResult>): void {
   console.log("===========================");
   for (const f of report.findings) {
     const score = f.score.toFixed(1).padStart(4);
+    const label = f.needsReview ? "REVW" : SEVERITY_LABEL[f.severity];
     console.log(
-      `[${SEVERITY_LABEL[f.severity]}] ${score}  ${f.asset}  —  ${f.title}  (SLA ${f.remediationSlaDays}d)`,
+      `[${label}] ${score}  ${f.asset}  —  ${f.title}  (SLA ${f.remediationSlaDays}d)`,
     );
   }
   const s = report.summary;
@@ -88,13 +70,20 @@ function printConsole(report: ReturnType<typeof enrichResult>): void {
     `Total: ${s.total}  |  crit ${s.bySeverity.critical}  high ${s.bySeverity.high}  ` +
       `med ${s.bySeverity.medium}  low ${s.bySeverity.low}  |  max score ${s.maxScore.toFixed(1)}`,
   );
+  if (s.needsReview > 0) {
+    console.log(`Needs review: ${s.needsReview} finding(s) have an unscoreable CVSS vector`);
+  }
   if (report.meta.gate !== "n/a") {
     console.log(`Gate: ${report.meta.gate.toUpperCase()} (threshold ${report.meta.failOn?.toFixed(1)})`);
   }
 }
 
 function main(): void {
-  const args = parseArgs(process.argv.slice(2));
+  const args = getArgs();
+  if (args.help) {
+    console.log(USAGE);
+    return;
+  }
 
   let raw: unknown;
   try {
@@ -104,8 +93,13 @@ function main(): void {
     process.exit(2);
   }
 
-  const result = triage(ingest(raw, args.format));
-  const report = enrichResult(result, { failOn: args.failOn });
+  let report: ReturnType<typeof enrichResult>;
+  try {
+    report = enrichResult(triage(ingest(raw, args.format)), { failOn: args.failOn });
+  } catch (err) {
+    console.error(`Invalid input: ${(err as Error).message}`);
+    process.exit(2);
+  }
 
   // Output: Markdown to stdout if asked, otherwise the console table.
   if (args.markdown) {
@@ -131,9 +125,7 @@ function main(): void {
 
   // CI gate: fail the build when the batch is too risky.
   if (report.meta.gate === "fail") {
-    console.error(
-      `\nFAIL: max score ${report.summary.maxScore.toFixed(1)} >= threshold ${args.failOn!.toFixed(1)}`,
-    );
+    console.error(`\nFAIL: ${report.meta.gateReasons.join("; ")}`);
     process.exit(1);
   }
 }

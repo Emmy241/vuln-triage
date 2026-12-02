@@ -11,6 +11,7 @@
  */
 
 import { FindingSchema, type Finding } from "./types.js";
+import { scoreFromVector } from "./cvss.js";
 
 /** Parse and validate our own generic findings format (a JSON array). */
 export function parseGenericFindings(raw: unknown): Finding[] {
@@ -44,47 +45,109 @@ const NPM_SEVERITY_SCORE: Record<string, number> = {
   info: 0.0,
 };
 
+type NpmAuditAdvisory = {
+  title?: string;
+  source?: number;
+  url?: string;
+  severity?: string;
+  cvss?: { score?: number | null; vectorString?: string | null };
+};
+
 interface NpmAuditVulnerability {
   name?: string;
   severity?: string;
-  via?: Array<string | { title?: string; source?: number; cvss?: { score?: number; vectorString?: string } }>;
+  via?: Array<string | NpmAuditAdvisory>;
 }
 
 interface NpmAuditReport {
   vulnerabilities?: Record<string, NpmAuditVulnerability>;
 }
 
+/** Score for a severity word, or undefined if the word is unknown. */
+function severityWordScore(word: string | undefined): number | undefined {
+  return word === undefined ? undefined : NPM_SEVERITY_SCORE[word.toLowerCase()];
+}
+
+function isScoreableVector(vector: string): boolean {
+  try {
+    scoreFromVector(vector);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Best available score for one advisory.
+ *
+ * npm reports `cvss: { score: 0, vectorString: null }` for advisories that have
+ * no CVSS data, so a score of 0 means "unknown", NOT "harmless". Treating it as
+ * a real 0 would let a critical advisory through the gate.
+ */
+function advisoryScore(adv: NpmAuditAdvisory): number | undefined {
+  if (adv.cvss?.vectorString) {
+    try {
+      return scoreFromVector(adv.cvss.vectorString);
+    } catch {
+      // fall through to the numeric score / severity word
+    }
+  }
+  const numeric = adv.cvss?.score;
+  if (typeof numeric === "number" && numeric > 0) return numeric;
+  return severityWordScore(adv.severity);
+}
+
 /**
  * Parse `npm audit --json` output (npm v7+ schema) into normalised findings.
- * One finding is produced per vulnerable package.
+ * One finding is produced per vulnerable package, representing its *worst*
+ * advisory. Packages that are only vulnerable through a dependency (`via`
+ * entries that are plain strings) say so in their title.
  */
 export function parseNpmAudit(raw: unknown): Finding[] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Expected an npm audit JSON object");
+  }
   const report = raw as NpmAuditReport;
   const vulns = report.vulnerabilities ?? {};
   const findings: Finding[] = [];
 
   for (const [pkg, vuln] of Object.entries(vulns)) {
-    const severityWord = (vuln.severity ?? "info").toLowerCase();
+    const packageScore = severityWordScore(vuln.severity ?? "info") ?? 0;
 
-    // Try to recover a real CVSS vector/score from the `via` advisories.
-    let cvssVector: string | undefined;
-    let cvssScore: number | undefined;
-    let title = `Vulnerability in ${pkg}`;
+    let worst: { adv: NpmAuditAdvisory; score: number } | undefined;
+    const viaPackages: string[] = [];
 
     for (const via of vuln.via ?? []) {
-      if (typeof via === "object") {
-        if (via.title) title = via.title;
-        if (via.cvss?.vectorString) cvssVector = via.cvss.vectorString;
-        if (typeof via.cvss?.score === "number") cvssScore = via.cvss.score;
+      if (typeof via === "string") {
+        viaPackages.push(via);
+        continue;
       }
+      const score = advisoryScore(via) ?? packageScore;
+      if (!worst || score > worst.score) worst = { adv: via, score };
     }
 
+    const title =
+      worst?.adv.title ??
+      (viaPackages.length > 0
+        ? `Vulnerable dependency in ${pkg} (via ${viaPackages.join(", ")})`
+        : `Vulnerability in ${pkg}`);
+
+    // npm's package-level severity is itself a floor: it already accounts for
+    // every advisory, including transitive ones we only see by name.
+    const cvssScore = Math.max(worst?.score ?? 0, packageScore);
+    const vector = worst?.adv.cvss?.vectorString ?? undefined;
+    // Only forward a vector that actually scores and isn't below npm's floor.
+    const useVector =
+      vector !== undefined && isScoreableVector(vector) && worst!.score >= packageScore;
+
     findings.push({
+      ...(worst?.adv.source !== undefined ? { id: `npm-advisory-${worst.adv.source}` } : {}),
       title,
       asset: pkg,
       source: "npm-audit",
-      cvssVector,
-      cvssScore: cvssScore ?? NPM_SEVERITY_SCORE[severityWord] ?? 0,
+      ...(worst?.adv.url ? { description: worst.adv.url } : {}),
+      ...(useVector ? { cvssVector: vector } : {}),
+      cvssScore,
     });
   }
 
