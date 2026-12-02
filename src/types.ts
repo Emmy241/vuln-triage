@@ -13,6 +13,31 @@ import { z } from "zod";
 export type Severity = "none" | "low" | "medium" | "high" | "critical";
 
 /**
+ * Remediation priority, combining CVSS severity with exploit intel:
+ *   P1 — known exploited in the wild (CISA KEV)
+ *   P2 — likely to be exploited (EPSS at/above threshold) or critical severity
+ *   P3 — high severity
+ *   P4 — everything else
+ */
+export type Priority = "P1" | "P2" | "P3" | "P4";
+
+/** KEV listing attached to a finding. */
+export interface KevMatch {
+  cve: string;
+  dateAdded: string;
+  dueDate?: string;
+  ransomware: boolean;
+}
+
+/** Highest EPSS score among a finding's CVEs. */
+export interface EpssMatch {
+  cve: string;
+  /** Probability of exploitation in the next 30 days, 0-1. */
+  score: number;
+  percentile: number;
+}
+
+/**
  * Zod schema for an incoming finding. Validating input at the boundary is a
  * security control in itself (it is the "never trust input" principle applied
  * to our own API), so every finding that enters the pipeline is parsed here.
@@ -35,6 +60,11 @@ export const FindingSchema = z.object({
   cvssScore: z.number().min(0).max(10).optional(),
   /** Where the finding came from, e.g. "npm-audit", "hackerone", "burp". */
   source: z.string().default("manual"),
+  /**
+   * CVE ids this finding maps to. Optional: CVEs are also picked up from `id`,
+   * `title` and `description`. Used to look up KEV and EPSS exploit intel.
+   */
+  cves: z.array(z.string().regex(/^CVE-\d{4}-\d{4,}$/i)).max(100).optional(),
 });
 
 export type Finding = z.infer<typeof FindingSchema>;
@@ -57,6 +87,14 @@ export interface TriagedFinding extends Finding {
    * harmless: they fail the CI gate until a human fixes or reviews them.
    */
   needsReview: boolean;
+  /** CVE ids found for this finding. */
+  cveIds: string[];
+  /** Set when any of the finding's CVEs is in the CISA KEV catalog. */
+  kev?: KevMatch;
+  /** Highest EPSS score among the finding's CVEs, when intel is available. */
+  epss?: EpssMatch;
+  /** Remediation priority (see `Priority`). */
+  priority: Priority;
 }
 
 /** Summary counts returned alongside a triaged batch. */
@@ -67,6 +105,11 @@ export interface TriageSummary {
   maxScore: number;
   /** Findings whose score could not be determined and need human review. */
   needsReview: number;
+  byPriority: Record<Priority, number>;
+  /** Findings with a CVE in the CISA KEV catalog. */
+  kev: number;
+  /** Highest EPSS score in the batch (0 when no intel). */
+  maxEpss: number;
 }
 
 export interface TriageResult {

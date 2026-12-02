@@ -99,3 +99,40 @@ describe("gate verdicts (fail closed)", () => {
     expect(enrichResult(triage(sample)).meta.version).toBe(pkg.version);
   });
 });
+
+import { emptyIntel } from "../src/intel.js";
+
+describe("exploit-intel gates", () => {
+  const intel = emptyIntel();
+  intel.kev.set("CVE-2021-44228", { cveID: "CVE-2021-44228", dateAdded: "2021-12-10", ransomware: true });
+  intel.epss.set("CVE-2021-44228", { epss: 0.94, percentile: 0.999 });
+  intel.meta.kev = { source: "file", count: 1 };
+  intel.meta.epss = { source: "file", count: 1 };
+  const findings: Finding[] = [{ id: "CVE-2021-44228", title: "Log4Shell", asset: "a", source: "m", cvssScore: 5 }];
+
+  it("fails on KEV and EPSS thresholds with reasons", () => {
+    const r = enrichResult(triage(findings, { intel }), { failOnKev: true, failOnEpss: 0.5, intel: intel.meta });
+    expect(r.meta.gate).toBe("fail");
+    expect(r.meta.gateReasons).toEqual([
+      "1 finding(s) are known exploited (CISA KEV)",
+      "1 finding(s) have EPSS >= 50.0%",
+    ]);
+  });
+
+  it("passes when nothing crosses the intel thresholds", () => {
+    const r = enrichResult(triage(findings), { failOnKev: true, failOnEpss: 0.5 });
+    expect(r.meta.gate).toBe("pass");
+  });
+
+  it("rejects an EPSS threshold outside 0-1", () => {
+    expect(() => enrichResult(triage(findings), { failOnEpss: 50 })).toThrow(/EPSS threshold/);
+  });
+
+  it("renders priority, KEV and EPSS columns plus intel provenance", () => {
+    const md = renderMarkdown(enrichResult(triage(findings, { intel }), { intel: intel.meta }));
+    expect(md).toContain("| Priority |");
+    expect(md).toContain("🚨 CVE-2021-44228 (ransomware)");
+    expect(md).toContain("94.0%");
+    expect(md).toContain("**Exploit intel:**");
+  });
+});

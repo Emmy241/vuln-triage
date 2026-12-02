@@ -109,3 +109,103 @@ describe("unscoreable vectors (fail closed)", () => {
     expect(f.needsReview).toBe(true);
   });
 });
+
+import { extractCves, priorityFor, collectCves } from "../src/triage.js";
+import { emptyIntel, type ThreatIntel } from "../src/intel.js";
+
+function intelWith(kev: string[], epss: Record<string, number>): ThreatIntel {
+  const intel = emptyIntel();
+  for (const cve of kev) intel.kev.set(cve, { cveID: cve, dateAdded: "2024-01-01", ransomware: false });
+  for (const [cve, p] of Object.entries(epss)) intel.epss.set(cve, { epss: p, percentile: 0.9 });
+  intel.meta.kev = { source: "file", count: kev.length };
+  intel.meta.epss = { source: "file", count: Object.keys(epss).length };
+  return intel;
+}
+
+describe("extractCves", () => {
+  it("collects CVEs from cves, id, title and description, normalised and deduped", () => {
+    expect(
+      extractCves({
+        title: "Fix cve-2021-44228 and CVE-2021-45046",
+        asset: "a",
+        source: "manual",
+        id: "CVE-2021-44228",
+        description: "see also CVE-2022-22965",
+        cves: ["CVE-2023-4966"],
+      }),
+    ).toEqual(["CVE-2021-44228", "CVE-2021-45046", "CVE-2022-22965", "CVE-2023-4966"]);
+  });
+
+  it("collectCves covers a whole batch", () => {
+    expect(
+      collectCves([
+        { title: "CVE-2021-1", asset: "a", source: "m" },
+        { title: "x", asset: "b", source: "m", id: "CVE-2021-0001" },
+      ]),
+    ).toEqual(["CVE-2021-0001"]);
+  });
+});
+
+describe("priorityFor", () => {
+  it("ranks KEV > likely-exploited/critical > high > rest", () => {
+    const kev = { cve: "CVE-1", dateAdded: "x", ransomware: false };
+    expect(priorityFor("low", kev, undefined)).toBe("P1");
+    expect(priorityFor("medium", undefined, { cve: "c", score: 0.2, percentile: 0.9 })).toBe("P2");
+    expect(priorityFor("critical", undefined, undefined)).toBe("P2");
+    expect(priorityFor("high", undefined, { cve: "c", score: 0.01, percentile: 0.5 })).toBe("P3");
+    expect(priorityFor("medium", undefined, { cve: "c", score: 0.2, percentile: 0.9 }, 0.5)).toBe("P4");
+  });
+});
+
+describe("exploit-aware triage", () => {
+  const findings: Finding[] = [
+    {
+      id: "CVE-2024-0001",
+      title: "critical but never exploited",
+      asset: "a",
+      source: "m",
+      cvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    },
+    { id: "CVE-2023-4966", title: "high, in KEV", asset: "b", source: "m", cvssScore: 7.5 },
+    { id: "CVE-2024-0002", title: "medium, likely exploited", asset: "c", source: "m", cvssScore: 5.4 },
+  ];
+  const intel = intelWith(["CVE-2023-4966"], { "CVE-2023-4966": 0.9, "CVE-2024-0001": 0.0004, "CVE-2024-0002": 0.35 });
+
+  it("ranks real-world exploitation above theoretical severity", () => {
+    const { findings: out, summary } = triage(findings, { intel });
+    expect(out.map((f) => f.title)).toEqual([
+      "high, in KEV",
+      "medium, likely exploited",
+      "critical but never exploited",
+    ]);
+    expect(out[0]!.priority).toBe("P1");
+    expect(out[0]!.kev?.cve).toBe("CVE-2023-4966");
+    expect(summary.kev).toBe(1);
+    expect(summary.maxEpss).toBe(0.9);
+    expect(summary.byPriority).toEqual({ P1: 1, P2: 2, P3: 0, P4: 0 });
+  });
+
+  it("tightens SLAs for exploited and likely-exploited findings", () => {
+    const { findings: out } = triage(findings, { intel });
+    const by = Object.fromEntries(out.map((f) => [f.title, f.remediationSlaDays]));
+    expect(by["high, in KEV"]).toBe(7); // band SLA 30 → KEV cap 7
+    expect(by["medium, likely exploited"]).toBe(30); // band SLA 90 → EPSS cap 30
+    expect(by["critical but never exploited"]).toBe(7); // unchanged band SLA
+  });
+
+  it("behaves exactly as before when no intel is supplied", () => {
+    const { findings: out } = triage(findings);
+    expect(out.map((f) => f.score)).toEqual([9.8, 7.5, 5.4]);
+    expect(out.every((f) => f.kev === undefined && f.epss === undefined)).toBe(true);
+  });
+
+  it("deduplicates to the riskiest instance, not just the highest score", () => {
+    const dupes: Finding[] = [
+      { title: "same", asset: "x", source: "m", cvssScore: 8.0 },
+      { title: "same", asset: "x", source: "m", cvssScore: 6.0, cves: ["CVE-2023-4966"] },
+    ];
+    const { findings: out } = triage(dupes, { intel });
+    expect(out).toHaveLength(1);
+    expect(out[0]!.priority).toBe("P1");
+  });
+});

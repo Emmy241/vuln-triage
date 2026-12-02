@@ -6,3 +6,5 @@ audit.json
 coverage/
 reports/
 reports-test/
+.intel-cache/
+intel-report.json
